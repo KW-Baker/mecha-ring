@@ -8,9 +8,11 @@ self.onmessage = async function (e) {
       importScripts(m.base + '/vision_bundle_worker.js');
       var V = exports;
       var fs = await V.FilesetResolver.forVisionTasks(m.base);
-      var opt = function (d) { return { baseOptions: { modelAssetPath: m.base + '/pose_landmarker_lite.task', delegate: d },
+      var buf = new Uint8Array(await (await fetch(m.base + '/pose_landmarker_lite.task')).arrayBuffer());
+      self.postMessage({ type: 'stage' });
+      var opt = function (d) { return { baseOptions: { modelAssetBuffer: buf, delegate: d },
         runningMode: 'VIDEO', numPoses: 1, minPoseDetectionConfidence: .5, minPosePresenceConfidence: .5, minTrackingConfidence: .5 }; };
-      // CPU (wasm SIMD) inside the worker: predictable on phones and never blocks the game's rendering
+      // GPU is usually 2-3x faster on phones; the page restarts this worker on CPU if GPU fails or hangs
       var dlg = m.gpu ? 'GPU' : 'CPU';
       try { lm = await V.PoseLandmarker.createFromOptions(fs, opt(dlg)); }
       catch (err) { dlg = dlg === 'GPU' ? 'CPU' : 'GPU'; lm = await V.PoseLandmarker.createFromOptions(fs, opt(dlg)); }

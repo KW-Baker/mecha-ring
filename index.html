@@ -76,6 +76,7 @@ body{touch-action:manipulation}
 @media (prefers-reduced-motion:reduce){#banner{transition:none}}
 </style>
 <style>
+#camInfo{position:absolute;left:0;right:0;top:0;padding:2px 6px;font-size:10px;color:#ffffffb0;background:#0008}#camInfo:empty{display:none}
 #fx{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 #hurt{position:absolute;inset:0;pointer-events:none;opacity:0;background:radial-gradient(ellipse at center,rgba(255,40,20,0) 45%,rgba(255,30,10,.55) 100%)}
 #load{position:fixed;inset:0;display:grid;place-items:center;background:var(--bg);z-index:5;font-weight:700;color:var(--mute)}
@@ -141,7 +142,7 @@ body{touch-action:manipulation}
   <div class="side r"><div class="nm"><small id="tag1">電腦</small> 赭甲 R-3</div><div class="hp"><b id="hpg1"></b><i id="hp1"></i></div><div class="st"><i id="st1"></i></div><div class="en"><i id="en1"></i></div></div>
 </div>
 <div id="banner"></div>
-<div id="cam" hidden><video id="vid" playsinline muted></video><canvas id="sk" width="320" height="240"></canvas><div id="camMsg">鏡頭準備中</div></div>
+<div id="cam" hidden><video id="vid" playsinline muted></video><canvas id="sk" width="320" height="240"></canvas><div id="camMsg">鏡頭準備中</div><div id="camInfo"></div></div>
 <div id="help"></div>
 <div id="pad" hidden>
   <div><button data-k="dodge">閃躲</button><button data-k="duck">蹲低</button></div>
@@ -282,7 +283,7 @@ function launch(i,hand,kind,source){
  const f=F[i],t=now();
  if(G.mode!=='fight'||f.hp<=0)return false;
  if(f.stun>t||f.cd[hand]>t||f.punch[hand]||f.sta<16||f.charge||f.beam)return false;
- f.sta-=16;f.punch[hand]={t0:t,kind,res:false,source};f.cd[hand]=t+330;SFX.whoosh();
+ f.sta-=16;f.punch[hand]={t0:t,kind,res:false,source,ext:source==='cam'?60:PUNCH.ext};f.cd[hand]=t+330;SFX.whoosh();
  if(i===0&&G.opp==='net'&&NET.ok)NET.ev({k:'p',h:hand,b:kind==='body'?1:0});
  if(i===0&&G.opp==='cpu')cpuSeePunch(kind);
  return true;
@@ -396,23 +397,31 @@ const MP=new URL('vendor/mediapipe',location.href).href,MODEL=MP+'/pose_landmark
 const PS={lm:null,on:false,seen:0,lastVT:-1,base:null,calib:[],arm:{L:{len:.55,prev:0,armed:true},R:{len:.55,prev:0,armed:true}},guard:false,dodge:false,dir:1,duck:false,angles:null};
 const vid=$('vid'),sk=$('sk'),skx=sk.getContext('2d');
 function camMsg(t){$('camMsg').textContent=t}
+// camera results per second and delay, shown small under the camera preview
+const PR={n:0,t0:0,hz:0};
+function poseRate(){const n=performance.now();PR.n++;if(n-PR.t0>1000){PR.hz=PR.n*1000/(n-PR.t0);PR.n=0;PR.t0=n;
+ setTxt('camInfo',`鏡頭 ${Math.round(PR.hz)} 次/秒 · 辨識延遲 ${Math.round(PS.lag||0)} 毫秒${PW.ok?' · '+(PW.delegate==='GPU'?'顯示卡':'處理器'):''}`)}}
 // One Euro filter: low jitter when still, low lag when moving fast
-function OE(minCut=1.4,beta=.9,dCut=1.2){let x=null,dx=0,tp=0;const al=(c,dt)=>{const r=2*Math.PI*c*dt;return r/(r+1)};
- return(v,t)=>{if(x===null){x=v;tp=t;return v}const dt=Math.max(.008,(t-tp)/1000);tp=t;const d=(v-x)/dt;dx+=al(dCut,dt)*(d-dx);const c=minCut+beta*Math.abs(dx);x+=al(c,dt)*(v-x);return x}}
+// One Euro filter; also keeps its smoothed velocity (f.v, rad/s) so the robot can lead the pose a little
+function OE(minCut=OEP.min,beta=OEP.beta,dCut=OEP.d){let x=null,dx=0,tp=0;const al=(c,dt)=>{const r=2*Math.PI*c*dt;return r/(r+1)};
+ const f=(v,t)=>{if(x===null){x=v;tp=t;f.v=0;return v}const dt=Math.max(.008,(t-tp)/1000);tp=t;const d=(v-x)/dt;dx+=al(dCut,dt)*(d-dx);const c=minCut+beta*Math.abs(dx);x+=al(c,dt)*(v-x);f.v=dx;return x};f.v=0;return f}
+const OEP=/[?&]oldsmooth\b/.test(location.search)?{min:1.4,beta:.9,d:1.2,lead:0}:{min:4,beta:2,d:2,lead:.5};
 const OEF={Lu:OE(),Lf:OE(),Ru:OE(),Rf:OE()};
 const PW={w:null,busy:false,id:0,sent:0,ok:false,delegate:'',ms:[],lastSend:0};
 PS.stat=null;
-function startWorker(){
+function startWorker(gpu){
  return new Promise((res,rej)=>{
   let w;try{w=new Worker('pose_worker.js')}catch(e){return rej(e)}
-  const to=setTimeout(()=>{w.terminate();rej(new Error('timeout'))},25000);
+  let to=setTimeout(()=>{w.terminate();rej(new Error('timeout'))},30000);
   w.onmessage=e=>{const m=e.data;
-   if(m.type==='ready'){clearTimeout(to);PW.w=w;PW.ok=true;PW.delegate=m.delegate;res()}
+   // model downloaded: setting up the detector itself should be quick, so a GPU that hangs is dropped fast
+   if(m.type==='stage'){clearTimeout(to);to=setTimeout(()=>{w.terminate();rej(new Error('setup timeout'))},gpu?7000:20000)}
+   else if(m.type==='ready'){clearTimeout(to);PW.w=w;PW.ok=true;PW.delegate=m.delegate;res()}
    else if(m.type==='error'){clearTimeout(to);w.terminate();rej(new Error(m.msg))}
    else if(m.type==='res'){PW.busy=false;PW.ms.push(m.ms);if(PW.ms.length>60)PW.ms.shift();
-    const lag=performance.now()-PW.sentAt;PS.lag=PS.lag?PS.lag*.9+lag*.1:lag;onPose(m.lm,m.wl,now())}};
+    const lag=performance.now()-PW.sentAt;PS.lag=PS.lag?PS.lag*.9+lag*.1:lag;poseRate();onPose(m.lm,m.wl,now())}};
   w.onerror=e=>{clearTimeout(to);try{w.terminate()}catch(_){}rej(new Error('worker'))};
-  w.postMessage({type:'init',base:MP,gpu:/[?&]wgpu\b/.test(location.search)});
+  w.postMessage({type:'init',base:MP,gpu});
  });
 }
 async function startPose(){
@@ -425,7 +434,10 @@ async function startPose(){
  vid.srcObject=stream;try{await vid.play()}catch(e){}
  camMsg('正在載入姿勢辨識模型…');
  let okW=false;
- if(window.Worker&&window.createImageBitmap&&!/[?&]noworker\b/.test(location.search)){try{await startWorker();okW=true}catch(e){console.warn('pose worker unavailable, using main thread',e&&e.message)}}
+ if(window.Worker&&window.createImageBitmap&&!/[?&]noworker\b/.test(location.search)){
+  const wantGpu=!/[?&]wcpu\b/.test(location.search);
+  try{await startWorker(wantGpu);okW=true}catch(e){console.warn('pose worker',wantGpu?'GPU':'CPU','failed',e&&e.message);
+   if(wantGpu){try{await startWorker(false);okW=true}catch(e2){console.warn('pose worker unavailable, using main thread',e2&&e2.message)}}}}
  if(!okW){
   let vision;
   try{vision=await import(MP+'/vision_bundle.mjs')}catch(e){throw new Error('姿勢辨識程式下載失敗，請確認有連上網路')}
@@ -454,7 +466,7 @@ function poseTick(t){
  if(!PS.lm)return;
  if(t-(PS.lastT||0)<(MOBILE?60:40))return;PS.lastT=t;PS.lastVT=vid.currentTime;
  let res;const a=performance.now();try{res=PS.lm.detectForVideo(vid,performance.now())}catch(e){return}
- PW.ms.push(performance.now()-a);if(PW.ms.length>60)PW.ms.shift();
+ const dms=performance.now()-a;PW.ms.push(dms);if(PW.ms.length>60)PW.ms.shift();PS.lag=PS.lag?PS.lag*.9+dms*.1:dms;poseRate();
  onPose(res&&res.landmarks&&res.landmarks[0],res&&res.worldLandmarks&&res.worldLandmarks[0],t);
 }
 function onPose(lm,wl,t){
@@ -485,7 +497,7 @@ function onPose(lm,wl,t){
  for(const [h,s,e,w] of [['R',12,14,16],['L',11,13,15]]){
   const S=wl[s],E=wl[e],W=wl[w];
   if(!(vis(e)&&vis(w))){ang[h]=null;continue}
-  ang[h]={u:OEF[h+'u'](sag(S,E),t),f:OEF[h+'f'](sag(E,W),t)};
+  ang[h]={u:OEF[h+'u'](sag(S,E),t),f:OEF[h+'f'](sag(E,W),t),vu:OEF[h+'u'].v,vf:OEF[h+'f'].v,t};
   const A=PS.arm[h],len=Math.hypot(S.x-E.x,S.y-E.y,S.z-E.z)+Math.hypot(E.x-W.x,E.y-W.y,E.z-W.z);
   A.len=Math.max(A.len*.995,len,.3);
   const fwd=(S.z-W.z)/A.len,dt=Math.max(.016,(t-(A.t||t))/1000);A.t=t;
@@ -493,7 +505,7 @@ function onPose(lm,wl,t){
   const cfg=SENS[G.sens];
   const me=F[0];
   if(me.charge){ /* while charging, a two-handed push fires instead of punching */ }
-  else if(A.armed&&fwd>cfg.th&&v>cfg.v){if(launch(0,h,PS.duck?'body':'high','cam'))A.armed=false}
+  else if(A.armed&&((fwd>cfg.th&&v>cfg.v*.9)||(fwd>cfg.th-.24&&v>cfg.v*1.15))){if(launch(0,h,PS.duck?'body':'high','cam'))A.armed=false}
   if(!A.armed&&fwd<cfg.th-.25)A.armed=true;
  }
  const cfg=SENS[G.sens];
@@ -708,14 +720,18 @@ function update(dt,t){
   for(const h of ['L','R']){
    let tg;
    if(f.charge||f.beam)tg=f.beam?POSE.push:POSE.charge;
-   else if(i===0&&pose&&PS.angles&&PS.angles[h]&&!f.punch[h]){const a=PS.angles[h];tg={u:clamp(a.u,-.6,2.9),f:clamp(a.f,-.4,3.2)}}
+   else if(i===0&&pose&&PS.angles&&PS.angles[h]&&!f.punch[h]){const a=PS.angles[h];
+    // predict forward from the last camera result: time since it arrived plus part of the detection delay
+    const ld=OEP.lead?Math.min(.05,(Math.max(0,(t-a.t)/1000)+Math.min(.05,(PS.lag||40)/1000*.5))*OEP.lead):0;
+    const pu=clamp(a.vu*ld,-.25,.25),pf=clamp(a.vf*ld,-.25,.25);
+    tg={u:clamp(a.u+pu,-.6,2.9),f:clamp(a.f+pf,-.4,3.2)}}
    else if(i===1&&G.opp==='net'&&NET.remote&&!f.punch[h]){const a=NET.remote.a;tg=h==='L'?{u:a[0],f:a[1]}:{u:a[2],f:a[3]}}
    else tg=presetFor(f,h,t);
-   const kk=tg.fast||f.beam?1-Math.exp(-dt*40):1-Math.exp(-dt*(i===0&&pose?30:12));
+   const kk=tg.fast||f.beam?1-Math.exp(-dt*40):1-Math.exp(-dt*(i===0&&pose?(OEP.lead?60:30):12));
    f.arms[h].u=lerp(f.arms[h].u,tg.u,kk);f.arms[h].f=lerp(f.arms[h].f,tg.f,kk);
    const p=f.punch[h];
    if(p){const e=t-p.t0;
-    if(!p.res&&e>=PUNCH.ext){p.res=true;if(G.mode==='fight'&&!(G.opp==='net'&&i===0))resolve(i,h,p.kind)}
+    if(!p.res&&e>=(p.ext||PUNCH.ext)){p.res=true;if(G.mode==='fight'&&!(G.opp==='net'&&i===0))resolve(i,h,p.kind)}
     if(e>PUNCH.ext+PUNCH.hold+PUNCH.ret)f.punch[h]=null}
   }
   const pl=f.punch.L,pr=f.punch.R;
@@ -1137,7 +1153,7 @@ Promise.all(['blue','rust'].map(k=>loader.loadAsync('assets/'+k+'.glb'))).then((
  ROB[0]=mkRobot(a,0);ROB[1]=mkRobot(b,1);READY=true;prewarm();$('load').hidden=true;updateStart();setView();
 }).catch(e=>{$('load').textContent='擂台載入失敗，請重新整理頁面。';console.error(e)});
 requestAnimationFrame(frame);
-window.__mech={now,G,F,launch,NET,PS,PW,PF,DR,begin,ROB,renderer,scene,camera,applyQuality,startPose,startCharge,fireUlt,cancelCharge};
+window.__mech={onPose,OEF,now,G,F,launch,NET,PS,PW,PF,DR,begin,ROB,renderer,scene,camera,applyQuality,startPose,startCharge,fireUlt,cancelCharge};
 </script>
 </body>
 </html>
