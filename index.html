@@ -335,7 +335,7 @@ function cpuTick(t){
 
 // ---------- network ----------
 const NET={ok:false,kind:'',r:null,opp:null,remote:null,lastSend:0,pc:null,dcS:null,dcE:null,id:Math.random().toString(36).slice(2,10),sendState(){},ev(){}};
-const isLocal=location.protocol==='file:'||/^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+const isLocal=!inClaude();
 function getRoom(){try{if(!NET.rp&&window.claude&&typeof window.claude.use==='function')NET.rp=window.claude.use('room').catch(()=>null)}catch(e){}return NET.rp||Promise.resolve(null)}
 setTimeout(getRoom,0);
 function inClaude(){try{return !!(window.claude&&window.claude.use)}catch(e){return false}}
